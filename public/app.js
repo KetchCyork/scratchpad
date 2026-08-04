@@ -132,32 +132,74 @@ async function addText() {
   }
 }
 
+// Read an image File/Blob as a base64 data URI and POST it as an image item.
+// Shared by the "Upload Image" file picker and clipboard paste so both paths
+// behave identically. Returns true on success.
+function uploadImageBlob(blob, successMessage = 'Image added!') {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const response = await apiFetch(`${API_URL}/items`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: e.target.result, type: 'image' })
+        });
+
+        if (response.ok) {
+          showToast(successMessage);
+          loadItems();
+          resolve(true);
+        } else {
+          showToast('Error uploading image');
+          resolve(false);
+        }
+      } catch (error) {
+        showToast('Error uploading image');
+        console.error(error);
+        resolve(false);
+      }
+    };
+    reader.onerror = () => {
+      showToast('Error reading image');
+      resolve(false);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function addImage() {
   const input = document.getElementById('imageInput');
   const file = input.files[0];
 
   if (!file) return;
 
-  const reader = new FileReader();
-  reader.onload = async (e) => {
-    try {
-      const response = await apiFetch(`${API_URL}/items`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: e.target.result, type: 'image' })
-      });
+  await uploadImageBlob(file, 'Image uploaded!');
+  input.value = '';
+}
 
-      if (response.ok) {
-        input.value = '';
-        showToast('Image uploaded!');
-        loadItems();
-      }
-    } catch (error) {
-      showToast('Error uploading image');
-      console.error(error);
-    }
-  };
-  reader.readAsDataURL(file);
+// Handle text/image paste directly into the scratchpad. Text paste keeps the
+// browser's default behavior (fills the textarea). Image data on the clipboard
+// (e.g. a screenshot) is uploaded straight away — no need to save it to a file
+// first. Attached at the document level so a paste works whether or not the
+// textarea is focused.
+async function handlePaste(e) {
+  const clipboard = e.clipboardData || window.clipboardData;
+  if (!clipboard) return;
+
+  const imageItems = Array.from(clipboard.items || [])
+    .filter(item => item.kind === 'file' && item.type.startsWith('image/'));
+
+  if (imageItems.length === 0) return; // plain text: let the default paste happen
+
+  // Only prevent default once we know we're handling image data, so text that
+  // rides alongside an image doesn't get swallowed silently.
+  e.preventDefault();
+
+  for (const item of imageItems) {
+    const blob = item.getAsFile();
+    if (blob) await uploadImageBlob(blob, 'Image pasted!');
+  }
 }
 
 async function copyItem(itemId, type) {
@@ -249,6 +291,9 @@ document.getElementById('uploadImageBtn').addEventListener('click', () => {
 document.getElementById('imageInput').addEventListener('change', addImage);
 document.getElementById('copyLastBtn').addEventListener('click', copyLastItem);
 document.getElementById('clearAllBtn').addEventListener('click', clearAll);
+
+// Paste images (and text) directly into the page — see handlePaste.
+document.addEventListener('paste', handlePaste);
 
 // Load items on page load
 loadItems();
