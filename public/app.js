@@ -228,32 +228,73 @@ async function handlePaste(e) {
   }
 }
 
+// Copy text to the clipboard, working in BOTH secure and non-secure contexts.
+// The async Clipboard API (navigator.clipboard) only exists on HTTPS or
+// localhost. This app is commonly opened over a Tailscale IP as plain http,
+// where navigator.clipboard is undefined and writeText() throws — the cause of
+// the "Error copying" message. Fall back to a hidden-textarea execCommand copy,
+// which works in non-secure contexts. Returns true on success.
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // fall through to the legacy path below
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+}
+
 async function copyItem(itemId, type) {
   try {
     const response = await apiFetch(`${API_URL}/items/${itemId}`);
     const item = await response.json();
 
     if (type === 'text') {
-      await navigator.clipboard.writeText(item.content);
-    } else {
-      // For images, we can't copy to clipboard directly in browser, but we can show a note
-      showToast('Image copied to clipboard (if supported)');
+      const ok = await copyTextToClipboard(item.content);
+      showToast(ok ? 'Text copied!' : 'Could not copy — select the text and copy manually');
+      return;
+    }
+
+    // Images: the async clipboard image write needs a secure context (HTTPS or
+    // localhost) and ClipboardItem support. Degrade gracefully otherwise
+    // instead of throwing.
+    if (navigator.clipboard && window.isSecureContext && window.ClipboardItem) {
       const img = new Image();
       img.src = item.content;
       img.onload = () => {
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
+        canvas.getContext('2d').drawImage(img, 0, 0);
         canvas.toBlob(blob => {
           navigator.clipboard.write([
             new ClipboardItem({ 'image/png': blob })
-          ]).catch(() => showToast('Image copied (browser limitation)'));
+          ]).then(() => showToast('Image copied!'))
+            .catch(() => showToast('Image copy not supported here'));
         });
       };
+      img.onerror = () => showToast('Image copy not supported here');
+    } else {
+      showToast('Image copy needs HTTPS or localhost');
     }
-    showToast(`${type === 'text' ? 'Text' : 'Image'} copied!`);
   } catch (error) {
     showToast('Error copying item');
     console.error(error);
