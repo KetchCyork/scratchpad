@@ -19,10 +19,36 @@ async function apiFetch(url, options = {}) {
   return fetch(url, { ...options, headers });
 }
 
+// Signature of the last rendered item set, used to skip needless re-renders.
+let lastItemsSignature = null;
+
+// True when the user is actively selecting text inside a card. Rebuilding the
+// DOM mid-selection would wipe their highlight, so we defer rendering.
+function hasActiveSelectionInItems() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+  const container = document.getElementById('itemsContainer');
+  if (!container) return false;
+  return container.contains(selection.anchorNode) || container.contains(selection.focusNode);
+}
+
 async function loadItems() {
   try {
     const response = await apiFetch(`${API_URL}/items`);
     const items = await response.json();
+
+    // Skip re-rendering when the item set is unchanged. The 2s poll used to
+    // rebuild the whole DOM every time, which tore down the cards mid-use:
+    // it cleared any active text selection and re-triggered the hover
+    // transform, making the card "jump" and dropping the highlight (NEW-360).
+    const signature = items.map(item => item.id).join(',');
+    if (signature === lastItemsSignature) return;
+
+    // Even on a real change, don't rebuild while the user is selecting text —
+    // defer to the next poll so their highlight survives long enough to copy.
+    if (hasActiveSelectionInItems()) return;
+
+    lastItemsSignature = signature;
     renderItems(items);
   } catch (error) {
     console.error('Error loading items:', error);
